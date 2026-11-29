@@ -6,8 +6,9 @@ name: collect
 
 on:
   schedule:
-    # 03:30 Europe/Istanbul (UTC+3, no DST).
-    - cron: '30 0 * * *'
+    # 13:00 and 18:30 Europe/Istanbul (UTC+3, no DST) during business hours.
+    - cron: '0 10 * * *'
+    - cron: '30 15 * * *'
   workflow_dispatch:
     inputs:
       max_details:
@@ -66,20 +67,36 @@ jobs:
           WEBHOOK_SECRET: ${{ secrets.PARSEL_PUSH_SECRET }}
         run: |
           python3 - <<'PY'
-          import json, os, urllib.request
+          import datetime, json, os, urllib.request
+          def listing_key(r):
+              return (r.get('source', ''), r.get('sellerId', ''), r.get('ref', ''))
           with open('out/snapshot.json', 'r', encoding='utf-8') as f:
               snap = json.load(f)
           day = snap.get('day', '')
           rows = snap.get('listings', [])
           active = [r for r in rows if not r.get('removedOn')]
-          new_today = [r for r in active if r.get('firstSeen') == day]
-          if not new_today:
-              print('No new listings today; skipping push dispatch.')
+          prev_keys = set()
+          has_prev = os.path.exists('prev/snapshot.json')
+          if has_prev:
+              with open('prev/snapshot.json', 'r', encoding='utf-8') as pf:
+                  prev_snap = json.load(pf)
+              prev_keys = {
+                  listing_key(r)
+                  for r in prev_snap.get('listings', [])
+                  if not r.get('removedOn')
+              }
+          if has_prev:
+              truly_new = [r for r in active if listing_key(r) not in prev_keys]
+          else:
+              truly_new = [r for r in active if r.get('firstSeen') == day]
+          if not truly_new:
+              print('No new listings since last run; skipping push dispatch.')
               raise SystemExit(0)
+          run_slot = f"{day}-{datetime.datetime.now(datetime.timezone.utc).strftime('%H')}"
           body = json.dumps({
               'mode': 'bank_snapshot',
-              'snapshot_date': day,
-              'new_count': len(new_today),
+              'snapshot_date': run_slot,
+              'new_count': len(truly_new),
               'total_count': len(active),
           }).encode('utf-8')
           req = urllib.request.Request(
