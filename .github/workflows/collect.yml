@@ -58,3 +58,39 @@ jobs:
           git add snapshot.json
           git commit -q -m "Snapshot $(date -u +%F)"
           git push -q -f "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git" data
+
+      - name: Notify push subscribers
+        if: ${{ secrets.PARSEL_PUSH_WEBHOOK_URL != '' && secrets.PARSEL_PUSH_SECRET != '' }}
+        env:
+          WEBHOOK_URL: ${{ secrets.PARSEL_PUSH_WEBHOOK_URL }}
+          WEBHOOK_SECRET: ${{ secrets.PARSEL_PUSH_SECRET }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          with open('out/snapshot.json', 'r', encoding='utf-8') as f:
+              snap = json.load(f)
+          day = snap.get('day', '')
+          rows = snap.get('listings', [])
+          active = [r for r in rows if not r.get('removedOn')]
+          new_today = [r for r in active if r.get('firstSeen') == day]
+          if not new_today:
+              print('No new listings today; skipping push dispatch.')
+              raise SystemExit(0)
+          body = json.dumps({
+              'mode': 'bank_snapshot',
+              'snapshot_date': day,
+              'new_count': len(new_today),
+              'total_count': len(active),
+          }).encode('utf-8')
+          req = urllib.request.Request(
+              os.environ['WEBHOOK_URL'],
+              data=body,
+              method='POST',
+              headers={
+                  'Content-Type': 'application/json',
+                  'x-dispatch-secret': os.environ['WEBHOOK_SECRET'],
+              },
+          )
+          with urllib.request.urlopen(req, timeout=20) as resp:
+              print('Push dispatch:', resp.status, resp.read().decode('utf-8'))
+          PY
